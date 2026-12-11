@@ -17,6 +17,14 @@ votes. There is also a simple **word cloud** mode.
 You only do this once. After that, every class is just "open the page, press
 Start session".
 
+### Step 0. Turn on the website (GitHub Pages)
+
+1. Open <https://github.com/sharifahmanaf91-gif/teaching/settings/pages>.
+2. Under **Build and deployment > Source**, choose **Deploy from a branch**.
+3. Under **Branch**, choose `claude/project-thread-ic6qxs` and `/ (root)`,
+   then press **Save**. After 1 to 2 minutes the Q&A is online at
+   <https://sharifahmanaf91-gif.github.io/teaching/qa/>.
+
 ### Step 1. Create the free database (Supabase)
 
 1. Go to <https://supabase.com> and press **Start your project**. Sign in with
