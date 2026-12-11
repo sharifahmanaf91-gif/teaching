@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Lecturer screen · Class Q&amp;A</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="bad" class="landing hidden">
+  <h1>Lecturer screen</h1>
+  <p class="notice" id="badMsg"></p>
+  <p><a href="./">Go to the start page</a></p>
+</div>
+
+<div id="app" class="present hidden">
+  <aside class="side">
+    <div class="join-big">
+      <div class="muted" style="font-weight:600">Scan to ask a question</div>
+    </div>
+    <div class="qr" id="qr"></div>
+    <div class="join-big">
+      <div class="muted">or go to</div>
+      <div class="url" id="joinUrl"></div>
+      <div class="muted" style="margin-top:0.4rem">code</div>
+      <div class="code" id="joinCode"></div>
+    </div>
+    <div class="row" style="justify-content:center">
+      <button class="btn secondary small" id="copyLink">Copy student link</button>
+      <button class="btn secondary small" id="fullBtn">Full screen</button>
+    </div>
+    <details>
+      <summary class="muted">More options</summary>
+      <div style="display:flex;flex-direction:column;gap:0.5rem;margin-top:0.6rem">
+        <button class="btn secondary small" id="csvBtn">Download questions (Excel/CSV)</button>
+        <button class="btn secondary small" id="copyAdmin">Copy lecturer link (open on another device)</button>
+        <button class="btn danger small" id="clearBtn">Clear all questions and words</button>
+        <a class="muted" href="./" style="font-size:0.9rem">Start another session</a>
+        <p class="muted" style="font-size:0.8rem;margin:0">Keep the lecturer link private: anyone with it can hide or clear questions.</p>
+      </div>
+    </details>
+  </aside>
+
+  <main class="main">
+    <input class="title-input" id="title" maxlength="120" aria-label="Session title">
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="What students can do">
+        <button data-mode="qa">Q&amp;A</button>
+        <button data-mode="wordcloud">Word cloud</button>
+        <button data-mode="closed">Paused</button>
+      </div>
+      <span class="stats" id="stats"></span>
+      <span class="spacer"></span>
+      <button class="btn secondary small" id="toggleSide">Hide QR</button>
+      <span class="stats" id="live">connecting…</span>
+    </div>
+
+    <!-- Q&A view -->
+    <section id="qaView">
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="Sort">
+          <button data-sort="top" aria-pressed="true">Most votes</button>
+          <button data-sort="new" aria-pressed="false">Newest</button>
+        </div>
+        <label class="row" style="gap:0.35rem"><input type="checkbox" id="showAnswered" checked> Show answered</label>
+      </div>
+      <ul class="qlist" id="plist"></ul>
+    </section>
+
+    <!-- Word cloud view -->
+    <section id="cloudView" class="hidden">
+      <div class="toolbar">
+        <input class="field" id="prompt" maxlength="200" placeholder="Word cloud question, e.g. One word to describe how a febrile child looks" style="flex:1 1 22rem">
+        <button class="btn small" id="newRound">Start new word cloud</button>
+      </div>
+      <div class="prompt-big" id="promptBig"></div>
+      <div class="cloud" id="pCloud"></div>
+      <p class="stats" id="cloudStats" style="text-align:center"></p>
+    </section>
+  </main>
+</div>
+
+<div id="focus" class="focus hidden" role="dialog" aria-modal="true">
+  <div class="text" id="fText"></div>
+  <div class="who" id="fWho"></div>
+  <div class="row">
+    <button class="btn" id="fAnswered">Mark answered</button>
+    <button class="btn secondary" id="fClose">Close (Esc)</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script>
+(function () {
+  const { el } = QA;
+  const $ = (id) => document.getElementById(id);
+  const h = new URLSearchParams(location.hash.slice(1));
+  const code = (h.get("code") || "").toUpperCase();
+  const key = h.get("key") || "";
+  let toastTimer;
+  function toast(msg) {
+    const t = $("toast"); t.textContent = msg; t.classList.remove("hidden");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 3000);
+  }
+  function bad(msg) { $("bad").classList.remove("hidden"); $("badMsg").textContent = msg; }
+
+  if (!QA.configured()) return bad("This Q&A is not connected to its database yet. Fill in qa/config.js (see qa/README.md).");
+  if (!code || !key) return bad("This link is missing the session code or lecturer key. Start a session from the start page.");
+
+  QA.rpc("qa_admin_check", { p_code: code, p_key: key }).then((ok) => {
+    if (!ok) return bad("This lecturer link is not valid for session " + code + ".");
+    start();
+  }, (e) => bad("Could not reach the database: " + e.message));
+
+  function start() {
+    $("app").classList.remove("hidden");
+    const studentUrl = new URL("./?s=" + code, location.href).href;
+    $("joinUrl").textContent = studentUrl.replace(/^https?:\/\//, "");
+    $("joinCode").textContent = code;
+    const qr = qrcode(0, "M"); qr.addData(studentUrl); qr.make();
+    $("qr").innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+
+    const entries = new Map();
+    let session = null, sort = "top", focusId = null, editingTitle = false, editingPrompt = false;
+
+    // ----- lecturer actions -----
+    async function setSession(changes) {
+      const args = Object.assign({ p_code: code, p_key: key, p_title: null, p_mode: null, p_prompt: null, p_new_round: false }, changes);
+      try { await QA.rpc("qa_admin_session", args); poll.now(); }
+      catch (e) { toast(e.message); }
+    }
+    async function setStatus(id, status) {
+      const e = entries.get(id);
+      if (e) { e.status = status; render(); }
+      try { await QA.rpc("qa_admin_entry", { p_code: code, p_key: key, p_entry: id, p_status: status }); poll.now(); }
+      catch (err) { toast(err.message); }
+    }
+
+    document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
+      session.mode = b.dataset.mode; renderMode(); setSession({ p_mode: b.dataset.mode });
+    }));
+    document.querySelectorAll("[data-sort]").forEach((b) => b.addEventListener("click", () => {
+      sort = b.dataset.sort;
+      document.querySelectorAll("[data-sort]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      render();
+    }));
+    $("showAnswered").addEventListener("change", render);
+
+    $("title").addEventListener("focus", () => (editingTitle = true));
+    $("title").addEventListener("blur", () => { editingTitle = false; if ($("title").value.trim() && $("title").value !== session.title) setSession({ p_title: $("title").value }); });
+    $("title").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
+
+    $("prompt").addEventListener("focus", () => (editingPrompt = true));
+    $("prompt").addEventListener("blur", () => { editingPrompt = false; if ($("prompt").value !== session.prompt) setSession({ p_prompt: $("prompt").value }); });
+    $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
+    $("newRound").addEventListener("click", () => {
+      session.round += 1; session.prompt = $("prompt").value; render();
+      setSession({ p_prompt: $("prompt").value, p_new_round: true, p_mode: "wordcloud" });
+      toast("New word cloud started");
+    });
+
+    $("toggleSide").addEventListener("click", () => {
+      const hid = document.body.classList.toggle("hide-side");
+      $("toggleSide").textContent = hid ? "Show QR" : "Hide QR";
+    });
+    $("fullBtn").addEventListener("click", () => {
+      if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+    });
+    async function copy(text, msg) {
+      try { await navigator.clipboard.writeText(text); toast(msg); }
+      catch (e) { window.prompt("Copy this link:", text); }
+    }
+    $("copyLink").addEventListener("click", () => copy(studentUrl, "Student link copied"));
+    $("copyAdmin").addEventListener("click", () => copy(location.href, "Lecturer link copied. Keep it private."));
+    $("clearBtn").addEventListener("click", async () => {
+      if (!window.confirm("Remove ALL questions and words from this session? This cannot be undone.")) return;
+      try {
+        await QA.rpc("qa_admin_clear", { p_code: code, p_key: key });
+        for (const e of entries.values()) e.status = "hidden";
+        render(); toast("Cleared");
+      } catch (e) { toast(e.message); }
+    });
+    $("csvBtn").addEventListener("click", () => {
+      const rows = [["No", "Question", "Name", "Votes", "Status", "Time"]];
+      const qs = [...entries.values()].filter((e) => e.kind === "q" && e.status !== "hidden").sort((a, b) => a.id - b.id);
+      qs.forEach((e, i) => rows.push([i + 1, e.body, e.name || "Anonymous", e.votes, e.status === "pinned" ? "open" : e.status, new Date(e.created_at).toLocaleString()]));
+      const csv = "﻿" + rows.map((r) => r.map((c) => '"' + String(c).replace(/"/g, '""') + '"').join(",")).join("\r\n");
+      const a = el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "questions-" + code + "-" + new Date().toISOString().slice(0, 10) + ".csv" });
+      document.body.appendChild(a); a.click(); a.remove();
+    });
+
+    // ----- focus (big question) -----
+    function openFocus(id) { focusId = id; renderFocus(); $("focus").classList.remove("hidden"); }
+    function closeFocus() { focusId = null; $("focus").classList.add("hidden"); }
+    function renderFocus() {
+      const e = entries.get(focusId);
+      if (!e || e.status === "hidden") return closeFocus();
+      $("fText").textContent = e.body;
+      $("fWho").textContent = (e.name || "Anonymous") + " · ▲ " + e.votes;
+      $("fAnswered").textContent = e.status === "answered" ? "Reopen" : "Mark answered";
+    }
+    $("fClose").addEventListener("click", closeFocus);
+    $("fAnswered").addEventListener("click", () => {
+      const e = entries.get(focusId); if (!e) return;
+      const answering = e.status !== "answered";
+      setStatus(e.id, answering ? "answered" : "open");
+      if (answering) closeFocus(); else renderFocus();
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeFocus(); });
+
+    // ----- rendering -----
+    function renderMode() {
+      document.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === session.mode)));
+      $("qaView").classList.toggle("hidden", session.mode === "wordcloud");
+      $("cloudView").classList.toggle("hidden", session.mode !== "wordcloud");
+      if (!editingTitle) $("title").value = session.title;
+      if (!editingPrompt) $("prompt").value = session.prompt;
+      $("promptBig").textContent = session.prompt;
+      document.title = session.title + " · Lecturer screen";
+    }
+
+    function render() {
+      if (!session) return;
+      renderMode();
+      const qs = [...entries.values()].filter((e) => e.kind === "q" && e.status !== "hidden");
+      const answered = qs.filter((e) => e.status === "answered").length;
+      $("stats").textContent = qs.length + " question" + (qs.length === 1 ? "" : "s") + " · " + answered + " answered";
+
+      const rank = (e) => (e.status === "pinned" ? 0 : e.status === "answered" ? 2 : 1);
+      let shown = qs.filter((e) => $("showAnswered").checked || e.status !== "answered");
+      shown.sort((a, b) => sort === "top" ? rank(a) - rank(b) || b.votes - a.votes || a.id - b.id : rank(a) - rank(b) || b.id - a.id);
+      const ul = $("plist");
+      ul.textContent = "";
+      if (!shown.length) ul.appendChild(el("li", { class: "empty", text: session.mode === "closed" ? "Questions are paused. Press Q&A to open them." : "Waiting for questions… Students scan the QR code to ask." }));
+      for (const e of shown) {
+        ul.appendChild(el("li", { class: "q pq " + e.status },
+          el("div", { class: "count" }, String(e.votes), el("small", { text: "votes" })),
+          el("div", { class: "body" },
+            el("div", {},
+              e.status === "pinned" ? el("span", { class: "badge pin", text: "Now discussing" }) : null,
+              e.status === "answered" ? el("span", { class: "badge ans", text: "Answered" }) : null),
+            el("div", { text: e.body }),
+            el("div", { class: "meta", text: (e.name || "Anonymous") + " · " + QA.timeAgo(e.created_at) }),
+            el("div", { class: "actions" },
+              el("button", { class: "btn small", onclick: () => openFocus(e.id), text: "Show big" }),
+              e.status === "answered"
+                ? el("button", { class: "btn secondary small", onclick: () => setStatus(e.id, "open"), text: "Reopen" })
+                : el("button", { class: "btn secondary small", onclick: () => setStatus(e.id, "answered"), text: "✓ Answered" }),
+              e.status === "pinned"
+                ? el("button", { class: "btn secondary small", onclick: () => setStatus(e.id, "open"), text: "Unpin" })
+                : e.status !== "answered" ? el("button", { class: "btn secondary small", onclick: () => setStatus(e.id, "pinned"), text: "📌 Discuss now" }) : null,
+              el("button", { class: "btn danger small", onclick: () => { if (window.confirm("Hide this question from everyone?")) setStatus(e.id, "hidden"); }, text: "Hide" })
+            ))
+        ));
+      }
+
+      const words = [...entries.values()].filter((e) => e.kind === "w" && e.status !== "hidden" && e.round === session.round);
+      QA.renderCloud($("pCloud"), words.map((e) => e.body), { minSize: 1.2, maxSize: 6, max: 120, empty: "Waiting for words… Students scan the QR code to answer." });
+      const people = new Set(words.map((w) => w.body)).size;
+      $("cloudStats").textContent = words.length + " answer" + (words.length === 1 ? "" : "s") + " · " + people + " different word" + (people === 1 ? "" : "s");
+      if (focusId) renderFocus();
+    }
+
+    const poll = QA.poller(code, (data, err) => {
+      if (err) { $("live").textContent = "⚠ reconnecting…"; return; }
+      $("live").textContent = "● live";
+      if (!data.session) { $("live").textContent = "session not found"; return; }
+      let changed = !session || JSON.stringify(session) !== JSON.stringify(data.session);
+      session = data.session;
+      for (const e of data.entries) {
+        const old = entries.get(e.id);
+        if (!old || old.votes !== e.votes || old.status !== e.status || old.body !== e.body) changed = true;
+        entries.set(e.id, e);
+      }
+      if (changed) render();
+    }, 2000);
+    setInterval(render, 60000);
+  }
+})();
+</script>
+</body>
+</html>

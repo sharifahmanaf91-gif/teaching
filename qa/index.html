@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Class Q&amp;A</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== Landing: enter a code, or start as lecturer ===== -->
+<main id="landing" class="landing hidden">
+  <h1>Class Q&amp;A</h1>
+  <p class="muted">Ask questions in class, anonymously. Scan the QR code on the screen, or type the code.</p>
+  <form id="joinForm" class="panel">
+    <label for="joinCode"><strong>Session code</strong></label>
+    <input id="joinCode" class="field join-code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="ABCDE" style="margin:0.5rem 0 0.8rem">
+    <button class="btn" style="width:100%">Join</button>
+  </form>
+  <div class="panel">
+    <strong>Lecturer</strong>
+    <p class="muted" style="margin:0.3rem 0 0.8rem">Start a new session and show the QR code on the projector.</p>
+    <div class="row">
+      <input id="newTitle" class="field" maxlength="120" placeholder="Session title, e.g. Paediatric Nursing: Fever in children" style="flex:1 1 16rem">
+      <button id="startBtn" class="btn">Start session</button>
+    </div>
+    <div id="mySessions" style="margin-top:0.8rem"></div>
+  </div>
+  <p id="setupMsg" class="notice hidden">This Q&amp;A is not connected to its database yet. Fill in <code>qa/config.js</code> (see the setup guide in <code>qa/README.md</code>).</p>
+</main>
+
+<!-- ===== Student view ===== -->
+<div id="student" class="phone hidden">
+  <header>
+    <h1 id="sTitle">Loading…</h1>
+    <div class="code-chip">Code <strong id="sCode"></strong> · <span id="sStatus">connecting…</span></div>
+  </header>
+
+  <!-- Q&A mode -->
+  <section id="askPanel" class="panel ask hidden">
+    <form id="askForm">
+      <label for="askBody"><strong>Your question</strong></label>
+      <textarea id="askBody" class="field" maxlength="300" placeholder="Type your question…" style="margin:0.5rem 0"></textarea>
+      <div class="row between">
+        <label class="row" style="gap:0.4rem"><input type="checkbox" id="showName"> Show my name</label>
+        <span class="counter" id="askCount">0/300</span>
+      </div>
+      <input id="askName" class="field hidden" maxlength="40" placeholder="Your name" style="margin-top:0.5rem">
+      <button id="askBtn" class="btn" style="width:100%;margin-top:0.7rem">Send question</button>
+      <p class="muted" style="font-size:0.82rem;margin:0.5rem 0 0">Anonymous unless you tick “Show my name”.</p>
+    </form>
+  </section>
+
+  <!-- Word cloud mode -->
+  <section id="wordPanel" class="panel hidden">
+    <p id="wPrompt" style="font-weight:700;font-size:1.1rem;margin:0 0 0.6rem"></p>
+    <form id="wordForm" class="row">
+      <input id="wordBody" class="field" maxlength="30" placeholder="One word or short phrase" style="flex:1 1 12rem" autocomplete="off">
+      <button id="wordBtn" class="btn">Send</button>
+    </form>
+    <p class="muted" style="font-size:0.82rem;margin:0.5rem 0 0">You can send up to 3 words. Answers are anonymous.</p>
+    <div id="sCloud" class="cloud"></div>
+  </section>
+
+  <section id="closedPanel" class="panel hidden">
+    <p style="margin:0"><strong>Questions are paused.</strong> Your lecturer will open them again soon.</p>
+  </section>
+
+  <section id="listPanel" class="hidden">
+    <div class="tabs" role="group" aria-label="Sort questions">
+      <button class="tab" data-sort="top" aria-pressed="true">Popular</button>
+      <button class="tab" data-sort="new" aria-pressed="false">Recent</button>
+      <button class="tab" data-sort="mine" aria-pressed="false">Mine</button>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin:0.2rem 0">Tap ▲ on questions you also want answered.</p>
+    <ul id="qlist" class="qlist"></ul>
+  </section>
+
+  <p id="sError" class="notice hidden"></p>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  const { el } = QA;
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const code = (params.get("s") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $("toast");
+    t.textContent = msg; t.classList.remove("hidden");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 3000);
+  }
+
+  if (!QA.configured()) {
+    $("landing").classList.remove("hidden");
+    $("setupMsg").classList.remove("hidden");
+    $("startBtn").disabled = true;
+    return;
+  }
+
+  if (!code) return showLanding();
+  showStudent();
+
+  // ---------------- landing ----------------
+  function showLanding() {
+    $("landing").classList.remove("hidden");
+    $("joinForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const c = $("joinCode").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (c.length >= 4) location.href = "?s=" + c;
+    });
+    $("startBtn").addEventListener("click", async () => {
+      const btn = $("startBtn"); btn.disabled = true; btn.textContent = "Starting…";
+      try {
+        const r = await QA.rpc("qa_create_session", { p_title: $("newTitle").value });
+        const list = QA.store("qa_my_sessions") || [];
+        list.unshift({ code: r.code, key: r.key, title: $("newTitle").value || "Class Q&A", at: Date.now() });
+        QA.store("qa_my_sessions", list.slice(0, 30));
+        location.href = "present.html#code=" + r.code + "&key=" + r.key;
+      } catch (err) {
+        toast(err.message); btn.disabled = false; btn.textContent = "Start session";
+      }
+    });
+    const mine = QA.store("qa_my_sessions") || [];
+    if (mine.length) {
+      $("mySessions").append(
+        el("p", { class: "muted", style: "margin:0.4rem 0", text: "Your earlier sessions on this computer:" }),
+        el("ul", { style: "margin:0;padding-left:1.2rem" },
+          mine.slice(0, 8).map((s) => el("li", {},
+            el("a", { href: "present.html#code=" + s.code + "&key=" + s.key, text: s.title + " (" + s.code + ")" }),
+            el("span", { class: "muted", text: " · " + new Date(s.at).toLocaleDateString() })
+          )))
+      );
+    }
+  }
+
+  // ---------------- student ----------------
+  function showStudent() {
+    $("student").classList.remove("hidden");
+    $("sCode").textContent = code;
+    const me = QA.deviceId();
+    const mineKey = "qa_mine_" + code, votedKey = "qa_voted_" + code;
+    const mine = new Set(QA.store(mineKey) || []);
+    const voted = new Set(QA.store(votedKey) || []);
+    const entries = new Map();
+    let session = null, sort = "top", lastMode = null, firstLoad = true;
+    const savedName = QA.store("qa_name");
+    if (savedName) $("askName").value = savedName;
+
+    $("showName").addEventListener("change", (e) => $("askName").classList.toggle("hidden", !e.target.checked));
+    $("askBody").addEventListener("input", (e) => ($("askCount").textContent = e.target.value.length + "/300"));
+
+    $("askForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = $("askBody").value.trim();
+      if (!body) return toast("Please type your question first.");
+      const named = $("showName").checked;
+      const name = named ? $("askName").value.trim() : "";
+      if (named && !name) return toast("Please type your name, or untick “Show my name”.");
+      if (named) QA.store("qa_name", name);
+      const btn = $("askBtn"); btn.disabled = true; btn.textContent = "Sending…";
+      try {
+        const r = await QA.rpc("qa_submit", { p_code: code, p_kind: "q", p_body: body, p_name: name, p_author: me });
+        mine.add(r.id); QA.store(mineKey, [...mine]);
+        $("askBody").value = ""; $("askCount").textContent = "0/300";
+        toast("Question sent ✓");
+        poll.now();
+      } catch (err) { toast(err.message); }
+      btn.disabled = false; btn.textContent = "Send question";
+    });
+
+    $("wordForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = $("wordBody").value.trim();
+      if (!body) return;
+      const myWords = [...entries.values()].filter((x) => x.kind === "w" && x.round === session.round && mine.has(x.id)).length;
+      if (myWords >= 3) return toast("You have already sent 3 words. Thank you!");
+      const btn = $("wordBtn"); btn.disabled = true;
+      try {
+        const r = await QA.rpc("qa_submit", { p_code: code, p_kind: "w", p_body: body, p_name: "", p_author: me });
+        mine.add(r.id); QA.store(mineKey, [...mine]);
+        $("wordBody").value = "";
+        toast("Sent ✓");
+        poll.now();
+      } catch (err) { toast(err.message); }
+      btn.disabled = false;
+    });
+
+    document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
+      sort = t.dataset.sort;
+      document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-pressed", String(x === t)));
+      renderList();
+    }));
+
+    async function vote(id, btn) {
+      btn.disabled = true;
+      try {
+        const r = await QA.rpc("qa_vote", { p_entry: id, p_voter: me });
+        if (r.voted) voted.add(id); else voted.delete(id);
+        QA.store(votedKey, [...voted]);
+        const e = entries.get(id); if (e) e.votes = r.votes;
+        renderList();
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    }
+
+    function renderList() {
+      const list = [...entries.values()].filter((e) => e.kind === "q" && e.status !== "hidden");
+      let shown = sort === "mine" ? list.filter((e) => mine.has(e.id)) : list;
+      const rank = (e) => (e.status === "pinned" ? 0 : e.status === "answered" ? 2 : 1);
+      shown.sort((a, b) => sort === "top"
+        ? rank(a) - rank(b) || b.votes - a.votes || b.id - a.id
+        : rank(a) - rank(b) || b.id - a.id);
+      const ul = $("qlist");
+      ul.textContent = "";
+      if (!shown.length) {
+        ul.appendChild(el("li", { class: "empty", text: sort === "mine" ? "You have not asked anything yet." : "No questions yet. Be the first to ask!" }));
+        return;
+      }
+      for (const e of shown) {
+        const isVoted = voted.has(e.id);
+        ul.appendChild(el("li", { class: "q " + e.status },
+          el("div", { class: "body" },
+            el("div", {},
+              e.status === "pinned" ? el("span", { class: "badge pin", text: "Now discussing" }) : null,
+              e.status === "answered" ? el("span", { class: "badge ans", text: "Answered" }) : null,
+              mine.has(e.id) ? el("span", { class: "badge mine", text: "Yours" }) : null),
+            el("div", { text: e.body }),
+            el("div", { class: "meta", text: (e.name || "Anonymous") + " · " + QA.timeAgo(e.created_at) })),
+          el("button", {
+            class: "vote", "aria-pressed": String(isVoted), "aria-label": (isVoted ? "Remove upvote. " : "Upvote. ") + e.votes + " votes",
+            disabled: e.status === "answered", onclick: (ev) => vote(e.id, ev.currentTarget)
+          }, el("span", { class: "arrow", text: "▲" }), el("span", { text: String(e.votes) }))
+        ));
+      }
+    }
+
+    function renderCloud() {
+      const words = [...entries.values()].filter((e) => e.kind === "w" && e.status !== "hidden" && session && e.round === session.round).map((e) => e.body);
+      QA.renderCloud($("sCloud"), words, { minSize: 0.95, maxSize: 2.4, empty: "Words will appear here." });
+    }
+
+    function renderMode() {
+      const mode = session.mode;
+      document.title = session.title + " · Class Q&A";
+      $("sTitle").textContent = session.title;
+      $("askPanel").classList.toggle("hidden", mode !== "qa");
+      $("wordPanel").classList.toggle("hidden", mode !== "wordcloud");
+      $("closedPanel").classList.toggle("hidden", mode !== "closed");
+      $("listPanel").classList.toggle("hidden", mode === "wordcloud");
+      $("wPrompt").textContent = session.prompt || "Type a word that comes to mind:";
+      if (lastMode && lastMode !== mode) toast(mode === "wordcloud" ? "Word cloud is open" : mode === "qa" ? "Questions are open" : "Questions paused");
+      lastMode = mode;
+    }
+
+    const poll = QA.poller(code, (data, err) => {
+      if (err) { $("sStatus").textContent = "reconnecting…"; return; }
+      if (!data.session) {
+        poll.stop();
+        $("sTitle").textContent = "Session not found";
+        $("sStatus").textContent = "";
+        $("sError").textContent = "There is no session with code " + code + ". Please check the code on the screen and scan again.";
+        $("sError").classList.remove("hidden");
+        return;
+      }
+      $("sStatus").textContent = "live";
+      let changed = !session || session.round !== data.session.round;
+      session = data.session;
+      for (const e of data.entries) {
+        const old = entries.get(e.id);
+        if (!old || old.votes !== e.votes || old.status !== e.status || old.body !== e.body) changed = true;
+        entries.set(e.id, e);
+      }
+      renderMode();
+      if (changed || firstLoad) { renderList(); renderCloud(); }
+      firstLoad = false;
+    }, 4000);
+
+    // refresh "x min ago" labels now and then
+    setInterval(renderList, 60000);
+  }
+})();
+</script>
+</body>
+</html>
